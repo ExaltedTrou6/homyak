@@ -108,7 +108,8 @@ func layoutFrequencyChecks(table: LayoutTable) throws {
         for enabled in [false, true] {
             for context: LayoutWordContext in [.empty, .language(.russian), .language(.english), .unknown] {
                 let result = LayoutDecision.conversion(strokes, current: .english, table: table, previousContext: context, typoFix: enabled, lexicon: counts, deadline: 0.04, now: { 0 }) { _, _ in true }
-                expectEqual(result.reason != nil, [.empty, .language(.russian)].contains(context))
+                let rareListedPair = context == .language(.english) && ["ha", "yt", "bp"].contains(input)
+                expectEqual(result.reason != nil, [.empty, .language(.russian)].contains(context) || rareListedPair)
                 check(result.typo == nil)
                 if result.reason != nil { expectEqual(table.string(strokes, in: .russian), output) }
             }
@@ -121,6 +122,24 @@ func layoutFrequencyChecks(table: LayoutTable) throws {
             vocabulary.remove(word)
         }
     }
+    for (latin, counts, expected) in [
+        ("pf", ["за": 18063], true), ("yt", ["yt": 2, "не": 87033], true), ("pf", ["pf": 5, "за": 100], true),
+        ("pf", ["pf": 6, "за": 18063], false), ("pf", ["за": 99], false), ("vs", ["vs": 1193, "мы": 7795], false), ("pf", [:], false)
+    ] {
+        let strokes = try require(table.strokes(for: latin, in: .english))
+        let counted = try lexicon(counts)
+        let afterEnglish = LayoutDecision.conversion(strokes, current: .english, table: table, previousContext: .language(.english), lexicon: counted) { _, _ in true }
+        check(afterEnglish.reason == (expected ? .pairList : nil), "\(latin) after an english word with \(counts)")
+        expectEqual(afterEnglish.rejection, expected ? nil : .pairListPreviousEnglish)
+        let unknown = LayoutDecision.conversion(strokes, current: .english, table: table, previousContext: .unknown, lexicon: counted) { _, _ in true }
+        check(unknown.rejection == .pairListUnknownContext, "unknown context still blocks \(latin)")
+        for context: LayoutWordContext in [.empty, .language(.russian)] {
+            let usual = LayoutDecision.conversion(strokes, current: .english, table: table, previousContext: context, lexicon: counted) { _, _ in true }
+            expectEqual(usual.reason, .pairList)
+        }
+    }
+    let rareCv = LayoutDecision.conversion(try require(table.strokes(for: "cv", in: .english)), current: .english, table: table, previousContext: .language(.english), lexicon: try lexicon(["см": 2524])) { _, _ in true }
+    check(rareCv.reason == nil, "words outside the pair list stay blocked after an english word")
     let cvWord = try require(table.strokes(for: "cv", in: .english))
     let lexiconOnlyRussian = LayoutDecision.conversion(cvWord, current: .english, table: table, previousContext: .language(.russian), lexicon: try lexicon(["cv": 3, "см": 1403])) { _, language in language == .english }
     expectEqual(lexiconOnlyRussian.reason, .knownWord)

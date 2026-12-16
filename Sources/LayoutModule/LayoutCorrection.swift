@@ -37,6 +37,8 @@ public struct LayoutCandidate {
         guard let first = original.unicodeScalars.first, ">:~\"".unicodeScalars.contains(first) else { return false }
         return alternate.count >= 3 && isTitleCase(alternate)
     }
+    public static let rareLatinPairLimit = 5
+    public static let rareLatinPairMinimum = 100
     public static let singleLetterWords: [LayoutLanguage: Set<String>] = [.russian: ["а", "в", "и", "к", "о", "с", "у", "я"], .english: ["a", "i"]]
     public func shouldConvert(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> Bool {
         conversionReason(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known) != nil
@@ -66,7 +68,9 @@ public struct LayoutCandidate {
             let frequency = lexicon.frequency(alternate, language: .russian)
             let frequent = frequency >= 20 && max(lexicon.frequency(original, language: .english), 1) <= frequency / 10
             guard pair || frequent else { return Conversion() }
-            guard previousContext.permitsPairConversion else {
+            let rareLatin = listedPair && previousContext == .language(.english)
+                && lexicon.frequency(original, language: .english) <= Self.rareLatinPairLimit && frequency >= Self.rareLatinPairMinimum
+            guard previousContext.permitsPairConversion || rareLatin else {
                 return Conversion(rejection: previousContext == .language(.english) ? .pairListPreviousEnglish : .pairListUnknownContext)
             }
             return Conversion(pair ? .pairList : .knownWord)
