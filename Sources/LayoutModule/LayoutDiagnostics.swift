@@ -31,6 +31,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case secureReset = "run reset: secure"
     case limit = "run reset: limit"
     case appChanged = "cancelled: app changed"
+    case heldDeliveryRefused = "held input: delivery refused"
     case substitution = "run reset: possible substitution"
     case correctionSubstitution = "correction: cancelled possible substitution"
     case unsupported = "run reset: unsupported input"
@@ -223,7 +224,10 @@ public struct LayoutDiagnostics {
         queue.async { logger.notice("\(message, privacy: .public)") }
     }
     public static func emitOutcome(_ event: LayoutLogEvent, counts: LayoutReplayCounts, bundleID: String?) {
-        queue.async { logger.notice("\(event.rawValue, privacy: .public) deletions=\(counts.deletions, privacy: .public) characters=\(counts.characters, privacy: .public) bundle=\(bundleID ?? "unknown", privacy: .public)") }
+        emitMessage(outcomeMessage(event, counts: counts, bundleID: bundleID))
+    }
+    public static func outcomeMessage(_ event: LayoutLogEvent, counts: LayoutReplayCounts, bundleID: String?) -> String {
+        "\(event.rawValue) deletions=\(counts.deletions) characters=\(counts.characters) bundle=\(bundleID ?? "unknown")"
     }
     public static func emitSlowTap(milliseconds: Int, type: CGEventType) {
         queue.async { logger.notice("\(slowTapMessage(milliseconds: milliseconds, type: type), privacy: .public)") }

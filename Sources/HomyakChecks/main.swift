@@ -52,6 +52,19 @@ func makeStore() throws -> ClipStore {
 
 MainActor.assumeIsolated {
     let focusedSuites: [String: [(String, @MainActor () throws -> Void)]] = [
+        "--layout-held-delivery-checks": [("held delivery", { try layoutHeldDeliveryChecks(table: LayoutTable()) })],
+        "--layout-delivery-neighbor-checks": [("delivery neighbors", {
+            let table = try LayoutTable()
+            try layoutRunChecks(table: table)
+            try layoutUndoRaceChecks(table: table)
+            try layoutManualTailChecks(table: table)
+            try layoutCorrectionChecks(table: table)
+            try layoutBoundaryChecks(table: table)
+            try layoutTypoChecks(table: table)
+            try layoutSafetyChecks(table: table)
+            layoutQueueChecks()
+            layoutDiagnosticsChecks()
+        })],
         "--history-key-file-checks": [("history key file", historyKeyFileChecks)],
         "--update-now-checks": [("update now", updateNowChecks), ("update settings", updateSettingsChecks)],
         "--settings-help-checks": [("settings help", settingsHelpChecks)],
@@ -63,7 +76,7 @@ MainActor.assumeIsolated {
         "--whats-new-checks": [("whats new", whatsNewChecks)],
         "--clipboard-snippet-checks": [("hotkeys", reviewHotkeyRegressions), ("snippet conflicts", reviewSnippetSaveConflicts), ("snippets", snippetChecks)]
     ]
-    if let flag = CommandLine.arguments.dropFirst().first, let suites = focusedSuites[flag] {
+    if let flag = CommandLine.arguments.dropFirst().first(where: { focusedSuites[$0] != nil }), let suites = focusedSuites[flag] {
         for (name, body) in suites { do { try body() } catch { check(false, "\(name): \(error)") } }
         print("\(checkCount) проверок, \(failureCount) упало")
         exit(failureCount == 0 ? 0 : 1)
