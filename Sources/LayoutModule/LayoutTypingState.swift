@@ -21,7 +21,7 @@ public struct LayoutTypingState {
     public private(set) var strokes: [LayoutStroke] = []
     public private(set) var overflowed = false
     public var mixedLayout: Bool { word.mixedLayout }
-    struct MixedPrefix { let strokes: [LayoutStroke]; let language: LayoutLanguage; let original: String }
+    struct MixedPrefix { let strokes: [LayoutStroke]; let language: LayoutLanguage; let original: String; let shape: LayoutWordShapeContext }
     var mixedPrefix: MixedPrefix?
     private var mixedUndo: LayoutReplacement?
     private var typoUndo: LayoutReplacement?
@@ -32,6 +32,7 @@ public struct LayoutTypingState {
         var letter: Bool
         var boundary: Bool
         var printedText: String?
+        var backspaces = 0
     }
     private struct ContextPrefix {
         var value: LayoutWordContext = .empty
@@ -57,7 +58,16 @@ public struct LayoutTypingState {
     public var hasCaseCycle: Bool { caseCycle != nil }
     public private(set) var wordDiagnosticReported = false
     private let report: (LayoutEmptyWordReason) -> Void
-    public init(report: @escaping (LayoutEmptyWordReason) -> Void = LayoutDiagnostics.emitReset) { self.report = report }
+    private let reportBackspace: (LayoutBackspaceDiagnostic) -> Void
+    private var diagnosticBackspaces = 0
+    public var wordShapeContext: LayoutWordShapeContext {
+        let known = mixedPrefix?.shape.startKnown ?? (!overflowed && !contextCompacted && !word.blocked && !mixedLayout && startKnown(at: contextHistory.count - word.strokes.count))
+        return LayoutWordShapeContext(startKnown: known, backspaces: (mixedPrefix?.shape.backspaces ?? 0) + diagnosticBackspaces)
+    }
+    public init(report: @escaping (LayoutEmptyWordReason) -> Void = LayoutDiagnostics.emitReset, reportBackspace: @escaping (LayoutBackspaceDiagnostic) -> Void = LayoutDiagnostics.emitBackspace) {
+        self.report = report
+        self.reportBackspace = reportBackspace
+    }
     private mutating func changed(_ reason: LayoutEmptyWordReason) {
         guard !wordDiagnosticReported else { return }
         wordDiagnosticReported = true
@@ -135,6 +145,19 @@ public struct LayoutTypingState {
         lastKeyDown = stroke
         if maySubstitute(stroke) { reset(reason: .substitution); return nil }
         if stroke.code == 51 {
+            let wordBefore = word.strokes.count
+            let removed = contextHistory.last
+            let deleted: LayoutBackspaceDiagnostic.Deleted
+            if let removed {
+                if removed.stroke.code == 49 { deleted = .space }
+                else if removed.letter { deleted = .letter }
+                else if removed.boundary || removed.printedText.map({ !$0.isEmpty && $0.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) } }) == true { deleted = .punct }
+                else { deleted = .other }
+                if removed.boundary { diagnosticBackspaces = contextHistory.dropLast().last?.backspaces ?? 0 }
+                diagnosticBackspaces += 1
+            } else if !strokes.isEmpty || wordBefore > 0 { diagnosticBackspaces += 1; deleted = wordBefore > 0 ? .letter : .other }
+            else { deleted = .none }
+            var blockedPrefix = false
             let hadWord = !word.strokes.isEmpty
             word.backspace()
             if !strokes.isEmpty { strokes.removeLast(); literals.removeLast() }
@@ -145,12 +168,16 @@ public struct LayoutTypingState {
                 earlyPrefix = nil
                 earlyClosed = false
                 if hadWord { changed(.backspace) }
-                if contextCompacted || (contextHistory.last.map({ !$0.boundary }) ?? false) { reportContextLimit(); word.blockPrefix() }
+                if contextCompacted || (contextHistory.last.map({ !$0.boundary }) ?? false) { reportContextLimit(); word.blockPrefix(); blockedPrefix = true }
                 else if !mixedLayout { word.reset() }
             }
+            if let index = contextHistory.indices.last, !contextHistory[index].boundary { contextHistory[index].backspaces = diagnosticBackspaces }
+            let context: LayoutBackspaceDiagnostic.Context = contextHistory.last.map { $0.letter ? .letter : ($0.boundary ? .boundary : .none) } ?? .none
+            reportBackspace(LayoutBackspaceDiagnostic(deleted: deleted, wordBefore: wordBefore, wordAfter: word.strokes.count, context: context, blockPrefix: blockedPrefix, contextLimit: blockedPrefix))
             return nil
         }
         if [49, 36, 76, 48].contains(stroke.code) || boundary {
+            defer { diagnosticBackspaces = 0 }
             if earlyPrefix != nil { earlyClosed = true }
             if ![36, 76, 48].contains(stroke.code) {
                 appendContext(stroke, language: language, letter: contextLetter ?? letter, boundary: true, printedText: printedText ?? literal)
@@ -184,7 +211,7 @@ public struct LayoutTypingState {
             for item in contextHistory.prefix(512) { contextPrefix.append(item) }
             contextHistory.removeFirst(512)
         }
-        contextHistory.append(ContextStroke(stroke: stroke, language: mixedLayout ? nil : language, letter: letter, boundary: boundary, printedText: printedText))
+        contextHistory.append(ContextStroke(stroke: stroke, language: mixedLayout ? nil : language, letter: letter, boundary: boundary, printedText: printedText, backspaces: diagnosticBackspaces))
     }
     func printedWord(_ keys: [LayoutStroke]) -> String? {
         let context = contextHistory.suffix(keys.count)
@@ -205,6 +232,7 @@ public struct LayoutTypingState {
         literals.append(literal)
     }
     public mutating func reset(reason: LayoutEmptyWordReason = .invalidated) {
+        diagnosticBackspaces = 0
         caseCycle = nil
         manualTailUndo = nil
         mixedUndo = nil
@@ -245,7 +273,7 @@ public struct LayoutTypingState {
             let context = contextHistory.suffix(word.strokes.count)
             if context.map(\.stroke) == word.strokes, let language = context.first?.language, let original = printedWord(word.strokes),
                context.allSatisfy({ $0.language == language && $0.letter && !$0.boundary }) {
-                prefix = MixedPrefix(strokes: word.strokes, language: language, original: original)
+                prefix = MixedPrefix(strokes: word.strokes, language: language, original: original, shape: wordShapeContext)
             }
         }
         let startKnown = !midWord && (contextHistory.last.map(\.boundary) ?? runStartKnown)
@@ -455,18 +483,18 @@ public struct LayoutTypingState {
         return first == 0 || strokes[first - 1].code == 49 ? first : index
     }
     public func manualReplacement(current: LayoutLanguage, table: LayoutTable, vocabulary: LayoutVocabulary? = nil, known: ((String, LayoutLanguage) -> Bool)? = nil) -> LayoutReplacement? {
-        if let typoUndo, (typoUndo.typoChangesLayout ? typoUndo.target.other : typoUndo.target) == current { return typoUndo }
-        if let mixedUndo, mixedUndo.target == current { return mixedUndo }
-        if let manualTailUndo, manualTailUndo.target == current { return manualTailUndo }
+        if let typoUndo, (typoUndo.typoChangesLayout ? typoUndo.target.other : typoUndo.target) == current { return typoUndo.tagged(.typoUndo) }
+        if let mixedUndo, mixedUndo.target == current { return mixedUndo.tagged(.mixedUndo) }
+        if let manualTailUndo, manualTailUndo.target == current { return manualTailUndo.tagged(.manualTailUndo) }
         if let undo = word.undo {
             let end = strokes.count - (undo.space ? 1 : 0)
             var first = end
             while first > 0, literals[first - 1] != nil, table.isLetter(strokes[first - 1]) { first -= 1 }
             if first < end, end - first < undo.strokes.count {
                 let tail = (first..<strokes.count).map { LayoutReplayStroke(strokes[$0], text: literals[$0] ?? table.string([strokes[$0]], in: current)) }
-                return LayoutReplacement(word: Array(undo.strokes.dropLast(end - first)), target: undo.language, trailingSpace: false, tail: tail)
+                return LayoutReplacement(word: Array(undo.strokes.dropLast(end - first)), target: undo.language, trailingSpace: false, tail: tail).tagged(.undo)
             }
-            return LayoutReplacement(word: undo.strokes, target: undo.language, trailingSpace: undo.space)
+            return LayoutReplacement(word: undo.strokes, target: undo.language, trailingSpace: undo.space).tagged(.undo)
         }
         if let known, !overflowed, !mixedLayout, !word.blocked, let last = strokes.last,
            literals[strokes.count - 1] == nil {
@@ -487,7 +515,7 @@ public struct LayoutTypingState {
                 if !prefix.isEmpty, vocabulary?.action(for: original) == nil, !known(original.lowercased(), current),
                    vocabulary?.action(for: prefix) != .convert,
                    vocabulary?.action(for: prefix) == .keep || known(prefix.lowercased(), current) {
-                    return LayoutReplacement(word: [last], target: current, trailingSpace: false, replacementText: punctuation)
+                    return LayoutReplacement(word: [last], target: current, trailingSpace: false, replacementText: punctuation).tagged(.punctuation)
                 }
             }
         }
@@ -495,10 +523,10 @@ public struct LayoutTypingState {
         let symbols = suffix.map { LayoutStroke($0.code, flags: $0.flags) }
         if !symbols.isEmpty, suffix.allSatisfy({ table.string([$0], in: current) == (current == .russian ? "\"" : "@") }),
            symbols.allSatisfy({ table.string([$0], in: .russian) == "\"" && table.string([$0], in: .english) == "@" }) {
-            return LayoutReplacement(word: symbols, target: current.other, trailingSpace: false, translatesQuotes: true)
+            return LayoutReplacement(word: symbols, target: current.other, trailingSpace: false, translatesQuotes: true).tagged(.quotes)
         }
         if suffix.contains(where: { table.isBoundary($0) }) && suffix.allSatisfy({ table.isBoundary($0) || $0.keepsQuote }) {
-            return LayoutReplacement(word: Array(suffix), target: current.other, trailingSpace: false)
+            return LayoutReplacement(word: Array(suffix), target: current.other, trailingSpace: false).tagged(.boundaries)
         }
         guard var last = strokes.indices.last(where: { table.isLetter(strokes[$0]) && literals[$0] == nil }) else { return nil }
         var first = last

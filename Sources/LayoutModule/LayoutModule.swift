@@ -82,6 +82,7 @@ public final class LayoutModule {
         let bundleID = LayoutFrontmost.shared.bundleID
         var command = false
         var early = false
+        var shapeContext = LayoutWordShapeContext(startKnown: false, backspaces: 0)
         var learningInput: LayoutTypingState.LearningInput?
         var applying = false
         var inserting = false
@@ -528,6 +529,7 @@ public final class LayoutModule {
         let previousCount = state.word.strokes.count
         let previouslyBlocked = state.word.blocked
         let earlyWord = state.earlyPrefix != nil
+        let shapeContext = state.wordShapeContext
         let word = state.keyDown(event, table: table, language: language, literal: literal, keepQuotes: keepQuotes)
         diagnostics.keyDown(code, flags: flags, boundary: table.isBoundary(stroke), previousCount: previousCount, previouslyBlocked: previouslyBlocked, word: state.word, overflowed: !overflowed && state.overflowed)
         if let word = command ?? word, correction == nil {
@@ -553,7 +555,7 @@ public final class LayoutModule {
             guard (auto && (mixed != nil ? dictionaries[language] != nil : (command != nil || rule == .convert || dictionaries.count == 2))) || (typoCandidate != nil && dictionaries[.russian] != nil) else { boundarySkipped(.noDictionaries); return true }
             if let trigger = event.copy() {
                 let boundary = LayoutReplayStroke(stroke, text: command != nil ? table.string([stroke], in: language.other) : (table.isBoundary(stroke) ? (literal ?? table.string([stroke], in: language)) : nil))
-                let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, command: command != nil, learningInput: completedInput?.matching(candidate), plan: mixed?.correction(boundary: boundary, now: ProcessInfo.processInfo.systemUptime) ?? state.correction(word: word, boundary: boundary, now: ProcessInfo.processInfo.systemUptime))
+                let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, command: command != nil, shapeContext: shapeContext, learningInput: completedInput?.matching(candidate), plan: mixed?.correction(boundary: boundary, now: ProcessInfo.processInfo.systemUptime) ?? state.correction(word: word, boundary: boundary, now: ProcessInfo.processInfo.systemUptime))
                 armWatchdog()
                 correction = job
                 decisionDeadline.begin(id: job.id)
@@ -570,7 +572,7 @@ public final class LayoutModule {
            let candidate = LayoutEarlySwitch.candidate(state.earlyWord, current: language, table: table, vocabulary: settings.layoutVocabulary, auto: auto, excluded: excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? "")),
            let trigger = event.copy() {
             let prefix = state.word.strokes
-            let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, early: true, plan: LayoutCorrection(word: Array(prefix.dropLast()), boundary: LayoutReplayStroke(stroke), now: ProcessInfo.processInfo.systemUptime))
+            let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, early: true, shapeContext: state.wordShapeContext, plan: LayoutCorrection(word: Array(prefix.dropLast()), boundary: LayoutReplayStroke(stroke), now: ProcessInfo.processInfo.systemUptime))
             armWatchdog()
             correction = job
             decisionDeadline.begin(id: job.id)
@@ -698,7 +700,8 @@ public final class LayoutModule {
         let operation = self.operation
         correction?.applying = true
         var counts = LayoutReplayCounts()
-        let failure = replaceCorrection(active, counts: &counts)
+        let kind: LayoutCorrectionKind = active.command ? .command : (active.early ? .early : (active.candidate.mixed ? .mixed : (isTypo ? .typo : (reason == .pairList ? .pair : .layout))))
+        let failure = replaceCorrection(active, kind: kind, counts: &counts)
         let replaced = failure == nil
         guard active.token == generation, operation == self.operation, correction?.id == id else {
             reportCorrection((failure ?? replayFailure(token: active.token, pid: active.pid, language: outputLanguage) ?? .stale).correctionEvent, counts: counts, bundleID: active.bundleID)
@@ -768,10 +771,11 @@ public final class LayoutModule {
         guard selected else { expectedSource = nil; currentLanguage = previous; return .select }
         return replayFailure(token: token, pid: pid, language: language)
     }
-    private func replaceCorrection(_ job: PendingCorrection, counts: inout LayoutReplayCounts) -> LayoutReplayFailure? {
+    private func replaceCorrection(_ job: PendingCorrection, kind: LayoutCorrectionKind, counts: inout LayoutReplayCounts) -> LayoutReplayFailure? {
         guard let table else { return .layout }
         var failure: LayoutReplayFailure?
         let language = job.plan.target(from: job.candidate.language)
+        LayoutDiagnostics.emitMessage(job.plan.shapeMessage(kind: kind, table: table, target: language, context: job.shapeContext))
         let replaced = lock.unlocked { job.plan.perform(table: table, target: language, select: {
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: job.token, pid: job.pid, language: job.candidate.sourceLanguage)
@@ -903,6 +907,7 @@ public final class LayoutModule {
         guard let table else { return .layout }
         let token = generation
         var failure: LayoutReplayFailure?
+        LayoutDiagnostics.emitMessage(replacement.shapeMessage(table: table))
         let replaced = lock.unlocked { replacement.perform(table: table, select: { language in
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: token, pid: pid, language: source)

@@ -26,6 +26,7 @@ func layoutChecks() throws {
     try layoutMixedPrefixChecks(table: table)
     try layoutUnicodeChecks(table: table)
     layoutDiagnosticsChecks()
+    try layoutShapeChecks(table: table)
     try layoutResetChecks(table: table)
     try layoutAppResumeChecks(table: table)
     layoutTapLatencyChecks()
