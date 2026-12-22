@@ -91,6 +91,7 @@ public final class LayoutModule {
     private var correction: PendingCorrection?
     private var busy: Bool { pending || selectionPending || correction != nil }
     private var diagnostics = LayoutDiagnostics()
+    private var repeats = LayoutRepeatDiagnostic()
     private var watchdog = LayoutBusyWatchdog()
     private var decisionDeadline = LayoutDecisionDeadline()
     private let tapShutdown = LayoutTapShutdown()
@@ -387,8 +388,17 @@ public final class LayoutModule {
             return Unmanaged.passUnretained(event)
         }
         noteResumeInput(type, event)
+        noteRepeat(type, event)
         if spaceHold.receive(type, event, pid: LayoutFrontmost.shared.activation.retainedRecipient(for: event).pid) { return nil }
         return receiveAfterSpace(type, event)
+    }
+    private func noteRepeat(_ type: CGEventType, _ event: CGEvent) {
+        guard type == .keyDown else { return }
+        let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        let autorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        if let message = repeats.keyDown(code: code, autorepeat: autorepeat, now: ProcessInfo.processInfo.systemUptime) {
+            LayoutDiagnostics.emitMessage(message)
+        }
     }
     private func noteResumeInput(_ type: CGEventType, _ event: CGEvent) {
         switch type {
@@ -663,7 +673,7 @@ public final class LayoutModule {
                 return known
             }
         } else { decision = .init() }
-        let typo = !job.early && !job.command && !job.candidate.mixed ? LayoutTypoFix.replacement(job.plan.word, current: job.candidate.language, table: decisionTable, enabled: typoFix && job.plan.startKnown, layoutConverted: decision.reason != nil, prepareInsertion: { [self] in prepareInsertion(id: job.id) }, rule: rule, lexicon: lexicon, deadline: job.plan.deadline, now: { [self] in
+        let typo = !job.early && !job.command && !job.candidate.mixed ? LayoutTypoFix.replacement(job.plan.word, current: job.candidate.language, table: decisionTable, enabled: typoFix && job.plan.startKnown, layoutConverted: decision.reason != nil, prepareInsertion: { [self] in prepareInsertion(id: job.id) }, backspaces: job.shapeContext.backspaces, rule: rule, lexicon: lexicon, deadline: job.plan.deadline, now: { [self] in
             lock.lock(); defer { lock.unlock() }
             return correction?.id == job.id ? ProcessInfo.processInfo.systemUptime : .infinity
         }) { [self] text, language in

@@ -49,6 +49,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case earlySwitch = "early switch"
     case typoFix = "typo fix"
     case typoAmbiguous = "skip typo: ambiguous"
+    case typoRetyped = "skip typo: repeated letter after backspace"
     case convertByPairList = "convert by pair list"
     case correctionMainBusy = "correction: released main busy"
     case pairListPreviousEnglish = "skip pair list: previous english"
@@ -126,6 +127,25 @@ public struct LayoutBackspaceDiagnostic {
     public let contextLimit: Bool
     public var message: String {
         "backspace: deleted=\(deleted.rawValue) wordBefore=\(wordBefore) wordAfter=\(wordAfter) context=\(context.rawValue) blockPrefix=\(blockPrefix) contextLimit=\(contextLimit)"
+    }
+}
+
+public struct LayoutRepeatDiagnostic {
+    public static let shortestDelay: TimeInterval = 0.2
+    private var pressed: (code: UInt16, time: TimeInterval)?
+    private var reported = false
+    public init() {}
+    public mutating func keyDown(code: UInt16, autorepeat: Bool, now: TimeInterval) -> String? {
+        guard autorepeat, let pressed else {
+            pressed = (code, now)
+            reported = false
+            return nil
+        }
+        let sameKey = pressed.code == code
+        guard !sameKey || (!reported && now - pressed.time < Self.shortestDelay) else { return nil }
+        self.pressed = (code, now)
+        reported = true
+        return "key repeat: early sameKey=\(sameKey) interval=\(Int(((now - pressed.time) * 1000).rounded()))"
     }
 }
 

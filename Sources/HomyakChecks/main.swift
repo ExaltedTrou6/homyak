@@ -52,6 +52,10 @@ func makeStore() throws -> ClipStore {
 
 MainActor.assumeIsolated {
     let focusedSuites: [String: [(String, @MainActor () throws -> Void)]] = [
+        "--layout-retyped-letter-checks": [
+            ("retyped letter", { try layoutRetypedLetterChecks(table: LayoutTable()) }),
+            ("key repeat", layoutRepeatDiagnosticChecks)
+        ],
         "--layout-shape-checks": [("shape diagnostics", { try layoutShapeChecks(table: LayoutTable()) })],
         "--layout-shape-neighbor-checks": [("shape neighbors", {
             let table = try LayoutTable()
