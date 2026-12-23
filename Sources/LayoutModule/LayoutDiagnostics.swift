@@ -31,6 +31,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case secureReset = "run reset: secure"
     case limit = "run reset: limit"
     case appChanged = "cancelled: app changed"
+    case heldDeliveryRefused = "held input: delivery refused"
     case substitution = "run reset: possible substitution"
     case correctionSubstitution = "correction: cancelled possible substitution"
     case unsupported = "run reset: unsupported input"
@@ -48,6 +49,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case earlySwitch = "early switch"
     case typoFix = "typo fix"
     case typoAmbiguous = "skip typo: ambiguous"
+    case typoRetyped = "skip typo: repeated letter after backspace"
     case convertByPairList = "convert by pair list"
     case correctionMainBusy = "correction: released main busy"
     case pairListPreviousEnglish = "skip pair list: previous english"
@@ -95,6 +97,109 @@ public enum LayoutLogEvent: String, CaseIterable {
     case selectionWrite = "selection: cancelled write failed"
     case selectionWatchdog = "selection: cancelled watchdog"
     case watchdog = "busy cleared by watchdog"
+}
+
+public enum LayoutCorrectionKind: String, CaseIterable {
+    case typo, layout, pair, mixed, early, command
+}
+
+public enum LayoutToggleBranch: String {
+    case undo, typoUndo, mixedUndo, manualTailUndo, punctuation, quotes, boundaries, word
+}
+
+public struct LayoutWordShapeContext {
+    public let startKnown: Bool
+    public let backspaces: Int
+    public init(startKnown: Bool, backspaces: Int) {
+        self.startKnown = startKnown
+        self.backspaces = backspaces
+    }
+}
+
+public struct LayoutBackspaceDiagnostic {
+    public enum Deleted: String { case letter, space, punct, other, none }
+    public enum Context: String { case letter, boundary, none }
+    public let deleted: Deleted
+    public let wordBefore: Int
+    public let wordAfter: Int
+    public let context: Context
+    public let blockPrefix: Bool
+    public let contextLimit: Bool
+    public var message: String {
+        "backspace: deleted=\(deleted.rawValue) wordBefore=\(wordBefore) wordAfter=\(wordAfter) context=\(context.rawValue) blockPrefix=\(blockPrefix) contextLimit=\(contextLimit)"
+    }
+}
+
+public struct LayoutRepeatDiagnostic {
+    public static let shortestDelay: TimeInterval = 0.2
+    private var pressed: (code: UInt16, time: TimeInterval)?
+    private var reported = false
+    public init() {}
+    public mutating func keyDown(code: UInt16, autorepeat: Bool, now: TimeInterval) -> String? {
+        guard autorepeat, let pressed else {
+            pressed = (code, now)
+            reported = false
+            return nil
+        }
+        let sameKey = pressed.code == code
+        guard !sameKey || (!reported && now - pressed.time < Self.shortestDelay) else { return nil }
+        self.pressed = (code, now)
+        reported = true
+        return "key repeat: early sameKey=\(sameKey) interval=\(Int(((now - pressed.time) * 1000).rounded()))"
+    }
+}
+
+private enum LayoutShapeBoundary: String {
+    case space, punct, `return`, tab, none
+    static func classify(_ item: LayoutReplayStroke, table: LayoutTable, language: LayoutLanguage) -> Self {
+        switch item.stroke.code {
+        case 49: return .space
+        case 36, 76: return .return
+        case 48: return .tab
+        default:
+            let text = item.text ?? table.string([item.stroke], in: language)
+            return !text.isEmpty && text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) } ? .punct : .none
+        }
+    }
+}
+
+public extension LayoutCorrection {
+    func plannedCounts(table: LayoutTable, target: LayoutLanguage) -> LayoutReplayCounts {
+        var counts = LayoutReplayCounts()
+        perform(table: table, target: target, select: { true }, send: {
+            counts.posted(code: $0.stroke.code, text: $0.text)
+            return true
+        })
+        return counts
+    }
+    func shapeMessage(kind: LayoutCorrectionKind, table: LayoutTable, target: LayoutLanguage, context: LayoutWordShapeContext) -> String {
+        let counts = plannedCounts(table: table, target: target)
+        let resultChars = (typoWord ?? word).dropLast(wordSuffix.count).reduce(0) { $0 + table.string([$1], in: target).count }
+            + wordSuffix.reduce(0) { $0 + ($1.text?.count ?? 1) }
+        let source = typoWord != nil && typoLanguage == nil ? target : target.other
+        let boundaryClass = LayoutShapeBoundary.classify(boundary, table: table, language: source)
+        let tailBoundaries = tail.filter { LayoutShapeBoundary.classify($0, table: table, language: source) != .none }.count
+        let known = kind == .early || kind == .command || kind == .mixed ? context.startKnown : startKnown
+        return "correction: shape kind=\(kind.rawValue) wordKeys=\(word.count) resultChars=\(resultChars) boundary=\(boundaryClass.rawValue) released=\(released) tailKeys=\(tail.count) tailBoundaries=\(tailBoundaries) startKnown=\(known) backspaces=\(context.backspaces) deletions=\(counts.deletions) characters=\(counts.characters)"
+    }
+}
+
+public extension LayoutReplacement {
+    func plannedCounts(table: LayoutTable) -> LayoutReplayCounts {
+        var counts = LayoutReplayCounts()
+        perform(table: table, select: { _ in true }, send: {
+            counts.posted(code: $0.code, text: nil)
+            return true
+        }, sendText: {
+            counts.posted(code: $0.code, text: $1)
+            return true
+        })
+        return counts
+    }
+    func shapeMessage(table: LayoutTable) -> String {
+        let counts = plannedCounts(table: table)
+        return "toggle: shape branch=\(diagnosticBranch.rawValue) wordKeys=\(word.count) tailKeys=\(tail.count) trailingSpace=\(trailingSpace) deletions=\(counts.deletions) characters=\(counts.characters)"
+    }
 }
 
 public enum LayoutEmptyWordReason: String, CaseIterable {
@@ -222,8 +327,12 @@ public struct LayoutDiagnostics {
     public static func emitMessage(_ message: String) {
         queue.async { logger.notice("\(message, privacy: .public)") }
     }
+    public static func emitBackspace(_ diagnostic: LayoutBackspaceDiagnostic) { emitMessage(diagnostic.message) }
     public static func emitOutcome(_ event: LayoutLogEvent, counts: LayoutReplayCounts, bundleID: String?) {
-        queue.async { logger.notice("\(event.rawValue, privacy: .public) deletions=\(counts.deletions, privacy: .public) characters=\(counts.characters, privacy: .public) bundle=\(bundleID ?? "unknown", privacy: .public)") }
+        emitMessage(outcomeMessage(event, counts: counts, bundleID: bundleID))
+    }
+    public static func outcomeMessage(_ event: LayoutLogEvent, counts: LayoutReplayCounts, bundleID: String?) -> String {
+        "\(event.rawValue) deletions=\(counts.deletions) characters=\(counts.characters) bundle=\(bundleID ?? "unknown")"
     }
     public static func emitSlowTap(milliseconds: Int, type: CGEventType) {
         queue.async { logger.notice("\(slowTapMessage(milliseconds: milliseconds, type: type), privacy: .public)") }

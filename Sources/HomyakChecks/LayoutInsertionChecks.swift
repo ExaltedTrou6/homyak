@@ -3,6 +3,8 @@ import LayoutModule
 
 func layoutInsertionChecks(table: LayoutTable) throws {
     try layoutDeletionChecks(table: table)
+    try layoutRetypedLetterChecks(table: table)
+    layoutRepeatDiagnosticChecks()
     try releasedTypoSearchChecks(table: table)
     let samples = [("конкрето", "конкретно"), ("Длжно", "Должно"),
                    (String(repeating: "м", count: 63), String(repeating: "м", count: 64))]

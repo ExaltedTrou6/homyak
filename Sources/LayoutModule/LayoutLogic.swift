@@ -416,6 +416,12 @@ public struct OptionGesture {
 }
 
 public struct LayoutReplacement {
+    public private(set) var diagnosticBranch: LayoutToggleBranch = .word
+    func tagged(_ branch: LayoutToggleBranch) -> Self {
+        var copy = self
+        copy.diagnosticBranch = branch
+        return copy
+    }
     public let word: [LayoutStroke]
     public let target: LayoutLanguage
     public let trailingSpace: Bool

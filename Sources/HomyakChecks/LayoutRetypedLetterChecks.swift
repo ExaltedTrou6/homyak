@@ -1,0 +1,157 @@
+import CoreGraphics
+import Foundation
+import HomyakCore
+import LayoutModule
+
+private struct SwallowedLetterScreen {
+    let table: LayoutTable
+    var state = LayoutTypingState(report: { _ in }, reportBackspace: { _ in })
+    var text = ""
+    var backspaces = 0
+    init(table: LayoutTable) {
+        self.table = table
+        state.resumeAtWordStart()
+    }
+    mutating func type(_ value: String, swallowed: Bool = false) throws {
+        for stroke in try require(table.strokes(for: value, in: .russian)) {
+            state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .russian)
+            if !swallowed { text += table.string([stroke], in: .russian) }
+        }
+    }
+    mutating func erase(_ count: Int) {
+        for _ in 0..<count {
+            state.keyDown(51, flags: [], table: table, language: .russian)
+            if !text.isEmpty { text.removeLast() }
+        }
+    }
+    mutating func finish(with boundary: String, words: Set<String>) throws -> LayoutLogEvent? {
+        let stroke = try require(table.strokes(for: boundary, in: .russian)?.first)
+        backspaces = state.wordShapeContext.backspaces
+        let word = try require(state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .russian))
+        var plan = state.correction(word: word, boundary: LayoutReplayStroke(stroke, text: boundary), now: 0)
+        let table = self.table
+        let typo = LayoutTypoFix.replacement(plan.word, current: .russian, table: table, enabled: plan.startKnown, prepareInsertion: { 1 }, backspaces: backspaces, deadline: 1, now: { 0 }) { text, _ in words.contains(text) }
+        check(plan.release(now: 1))
+        text += boundary
+        if let fixed = typo.strokes { plan.fixTypo(with: fixed) }
+        guard plan.typoWord != nil else { return typo.rejection }
+        var screen = text
+        check(plan.perform(table: table, target: .russian, select: { true }, send: { item in
+            if item.stroke.code == 51 { if !screen.isEmpty { screen.removeLast() } }
+            else { screen += item.text ?? table.string([item.stroke], in: .russian) }
+            return true
+        }))
+        text = screen
+        return nil
+    }
+}
+
+func layoutRetypedLetterChecks(table: LayoutTable) throws {
+    expectEqual(LayoutLogEvent.typoRetyped.rawValue, "skip typo: repeated letter after backspace")
+
+    var popup = SwallowedLetterScreen(table: table)
+    try popup.type("работай с п")
+    popup.erase(1)
+    try popup.type("ре")
+    try popup.type("б", swallowed: true)
+    try popup.type("ят")
+    popup.erase(2)
+    try popup.type("бятами")
+    expectEqual(popup.text, "работай с ребятами")
+    let popupRejection = try popup.finish(with: " ", words: ["ребятами"])
+    expectEqual(popup.backspaces, 3)
+    expectEqual(popup.text, "работай с ребятами ")
+    expectEqual(popupRejection, .typoRetyped)
+
+    var comma = SwallowedLetterScreen(table: table)
+    try comma.type("должно дел")
+    try comma.type("а", swallowed: true)
+    try comma.type("тс")
+    comma.erase(2)
+    try comma.type("аться")
+    expectEqual(comma.text, "должно делаться")
+    let commaRejection = try comma.finish(with: ",", words: ["делаться"])
+    expectEqual(comma.text, "должно делаться,")
+    expectEqual(commaRejection, .typoRetyped)
+
+    var untouched = SwallowedLetterScreen(table: table)
+    try untouched.type("работай с реббятами")
+    let untouchedRejection = try untouched.finish(with: " ", words: ["ребятами"])
+    expectEqual(untouched.text, "работай с ребятами ")
+    expectEqual(untouchedRejection, nil)
+
+    var corrected = SwallowedLetterScreen(table: table)
+    try corrected.type("мы додл")
+    corrected.erase(2)
+    try corrected.type("ложны")
+    expectEqual(corrected.text, "мы доложны")
+    let correctedRejection = try corrected.finish(with: " ", words: ["должны"])
+    expectEqual(corrected.backspaces, 2)
+    expectEqual(corrected.text, "мы должны ")
+    expectEqual(correctedRejection, nil)
+
+    var previous = SwallowedLetterScreen(table: table)
+    try previous.type("даа")
+    previous.erase(1)
+    try previous.type(" приветт")
+    let previousRejection = try previous.finish(with: " ", words: ["привет"])
+    expectEqual(previous.backspaces, 0)
+    expectEqual(previous.text, "да привет ")
+    expectEqual(previousRejection, nil)
+
+    func fix(_ input: String, _ words: Set<String>, backspaces: Int) throws -> (String?, LayoutLogEvent?) {
+        let answer = LayoutTypoFix.replacement(try require(table.strokes(for: input, in: .russian)), current: .russian, table: table, enabled: true, backspaces: backspaces, deadline: 1, now: { 0 }) { text, _ in words.contains(text) }
+        return (answer.strokes.map { table.string($0, in: .russian) }, answer.rejection)
+    }
+    for (input, word, fixed) in [("реббятами", "ребятами", "ребятами"), ("РЕББЯТА", "ребята", "РЕБЯТА"), ("приветт", "привет", "привет"), ("классс", "класс", "класс"), ("длиннный", "длинный", "длинный")] {
+        let words: Set<String> = [word]
+        expectEqual(try fix(input, words, backspaces: 0).0, fixed)
+        expectEqual(try fix(input, words, backspaces: 1).0, nil)
+        expectEqual(try fix(input, words, backspaces: 1).1, .typoRetyped)
+    }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("homyak-retyped-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("lexicon.txt")
+    try layoutLexiconLine("ребята", frequency: 50).write(to: file, atomically: true, encoding: .utf8)
+    for (backspaces, fixed) in [(0, "Ребята"), (1, nil)] as [(Int, String?)] {
+        let answer = LayoutTypoFix.replacement(try require(table.strokes(for: "Рребята", in: .russian)), current: .russian, table: table, enabled: true, backspaces: backspaces, lexicon: LayoutLexicon(url: file), deadline: 1, now: { 0 }) { _, _ in false }
+        expectEqual(answer.strokes.map { table.string($0, in: .russian) }, fixed)
+    }
+    for (input, word) in [("доложны", "должны"), ("приывет", "привет"), ("првиет", "привет"), ("привт", "привет"), ("приыет", "привет"), ("рассписание", "расписание"), ("програма", "программа")] {
+        let words: Set<String> = [word]
+        let before = try fix(input, words, backspaces: 0)
+        let after = try fix(input, words, backspaces: 1)
+        let repeated = input == "рассписание"
+        expectEqual(after.0, repeated ? nil : before.0)
+        check(before.0 != nil)
+    }
+}
+
+func layoutRepeatDiagnosticChecks() {
+    var repeats = LayoutRepeatDiagnostic()
+    var messages: [String] = []
+    func press(_ code: UInt16, repeated: Bool = false, at time: TimeInterval) {
+        if let message = repeats.keyDown(code: code, autorepeat: repeated, now: time) { messages.append(message) }
+    }
+    press(0, at: 1)
+    press(1, at: 1.1)
+    press(1, at: 1.2)
+    check(messages.isEmpty)
+    for step in 0..<20 { press(1, repeated: true, at: 1.7 + Double(step) * 0.083) }
+    check(messages.isEmpty)
+    press(2, repeated: true, at: 4)
+    expectEqual(messages, ["key repeat: early sameKey=false interval=2800"])
+    press(2, repeated: true, at: 4.083)
+    expectEqual(messages.count, 1)
+    press(3, at: 5)
+    press(3, repeated: true, at: 5.09)
+    expectEqual(messages.last, "key repeat: early sameKey=true interval=90")
+    press(3, repeated: true, at: 5.17)
+    expectEqual(messages.count, 2)
+    press(4, at: 6)
+    press(4, repeated: true, at: 6.225)
+    expectEqual(messages.count, 2)
+    var first = LayoutRepeatDiagnostic()
+    check(first.keyDown(code: 5, autorepeat: true, now: 1) == nil)
+}

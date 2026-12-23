@@ -165,8 +165,13 @@ public enum LayoutTypoFix {
         guard let last = stem.last, "аеёиоуыэюя".contains(last) == word.hasSuffix("сь") else { return nil }
         return stem
     }
+    private static func dropsRepeatedLetter(_ typed: [Character], fixed: [Character]) -> Bool {
+        guard typed.count == fixed.count + 1 else { return false }
+        let index = zip(typed, fixed).prefix { $0 == $1 }.count
+        return index > 0 && typed[index] == typed[index - 1] && typed[(index + 1)...] == fixed[index...]
+    }
     public static func replacement(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, enabled: Bool,
-                                   layoutConverted: Bool = false, allowInsertion: Bool = true, hyphen: Bool = true, prepareInsertion: (() -> TimeInterval?)? = nil, rule: LayoutRuleAction? = nil, lexicon: LayoutLexicon = LayoutLexicon(url: nil), deadline: TimeInterval,
+                                   layoutConverted: Bool = false, allowInsertion: Bool = true, hyphen: Bool = true, prepareInsertion: (() -> TimeInterval?)? = nil, backspaces: Int = 0, rule: LayoutRuleAction? = nil, lexicon: LayoutLexicon = LayoutLexicon(url: nil), deadline: TimeInterval,
                                    now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                                    known: (String, LayoutLanguage) -> Bool?) -> (strokes: [LayoutStroke]?, rejection: LayoutLogEvent?) {
         guard !layoutConverted, let candidate = candidate(strokes, current: current, table: table, enabled: enabled, rule: rule) else { return (nil, nil) }
@@ -385,6 +390,7 @@ public enum LayoutTypoFix {
             }
             if let unique {
                 guard !titled || lexicon.frequency(unique, language: .russian) >= 20 else { return (nil, nil) }
+                guard backspaces == 0 || !dropsRepeatedLetter(letters, fixed: Array(unique)) else { return (nil, .typoRetyped) }
                 let result = original == original.uppercased() ? unique.uppercased() :
                     (original.first?.isUppercase == true ? unique.prefix(1).uppercased() + unique.dropFirst() : unique)
                 guard now() < insertionDeadline else { return (nil, nil) }

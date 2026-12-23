@@ -1299,16 +1299,17 @@ private final class PreviewRequests: @unchecked Sendable {
         }
         previewHeading.isHidden = true
         preview.isHidden = model.searchPending
-        metadata.isHidden = false
+        metadata.isHidden = model.searchPending
+        if model.searchPending {
+            insertButton.isEnabled = false
+            textOnlyButton.isEnabled = false
+            return
+        }
         let selection = selectedValues
         let canInsert = !selection.isEmpty && (selection.count == 1 || canJoinSelection)
         insertButton.isEnabled = canInsert
         textOnlyButton.isEnabled = canInsert && !selection.contains(where: { if case .clip(let record) = $0 { return record.kind == .image }; return false })
         insertButton.title = selection.count > 1 ? "Вставить \(selection.count) ↩" : "Вставить ↩"
-        if model.searchPending {
-            metadata.isHidden = true
-            return
-        }
         guard rows.indices.contains(table.selectedRow) else {
             textPreviewContent = nil
             preview.subviews.forEach { $0.removeFromSuperview() }
